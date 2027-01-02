@@ -190,7 +190,10 @@ def pruned(rel):
         return app.endswith('PosterApp.app') or app[:-len('.app')] in PRUNED_APPS
     if rel.startswith(PRUNED_PATHS):
         return True
-    if rel.startswith(PRUNED_METALLIB_DIRS) and rel.endswith('.metallib'):
+    # METAL=1 keeps the libraries in AIR (1.2 MB): the filter's own program loads them, and without them cameracaptured
+    # ends at every start (PortraitFilters.m:23). The archives are an Apple GPU's machine code, 43 MB.
+    if rel.startswith(PRUNED_METALLIB_DIRS) and rel.endswith('.metallib') and \
+            not (METAL and '_bin' not in rel.rsplit('/', 1)[1]):
         return True
     if rel.startswith(PRUNED_FRAMEWORK_RESOURCES) and not rel.endswith('/Info.plist'):
         return True

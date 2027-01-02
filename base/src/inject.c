@@ -2100,6 +2100,53 @@ hid_start(IOHIDEventSystemClientRef client)
 
 static unsigned skipped_moves;          /* (input_thread: moves a later one of the same finger made stale) */
 
+/*
+ * What the touch screen and the buttons gave, said as counts and never as places: where a finger lands on the keyboard is
+ * what is being typed, and logs are sent to others. A screen that stops answering reads off it: with lines that go on, the
+ * samples still come and what takes them does not act; with none, the kernel gives none; with "has not taken a sample",
+ * the event server holds this thread.
+ */
+static struct { unsigned samples, downs, ups, buttons; } input_counts;  /* (the input thread's) */
+static volatile uint64_t input_giving;                                  /* since when a sample is being handed over, or 0 */
+
+static void
+input_count(uint32_t type)
+{
+	static uint64_t said_at;
+	const uint64_t now = micros(mach_absolute_time());
+
+	input_counts.samples++;
+	input_counts.downs += type == DARWIN_TOUCH_DOWN;
+	input_counts.ups += type == DARWIN_TOUCH_UP;
+	input_counts.buttons += type == DARWIN_BUTTON_DOWN;
+	if (now - said_at >= 10000000) {
+		said_at = now;
+		say("darwin: input: since the start %u samples, %u fingers down, %u up, %u button presses\n",
+		    input_counts.samples, input_counts.downs, input_counts.ups, input_counts.buttons);
+	}
+}
+
+static void
+input_watch_tick(__unused void *context)
+{
+	const uint64_t since = input_giving, now = micros(mach_absolute_time());
+
+	if (since != 0 && now > since && now - since >= 3000000) {
+		say("darwin: input: the event server has not taken a sample for %llu s\n", (unsigned long long)(now - since) / 1000000);
+	}
+}
+
+static void
+input_watch(void)
+{
+	static dispatch_source_t timer;
+
+	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, NSEC_PER_SEC);
+	dispatch_source_set_event_handler_f(timer, input_watch_tick);
+	dispatch_resume(timer);
+}
+
 static void *
 input_thread(__unused void *arg)
 {
@@ -2169,6 +2216,7 @@ input_thread(__unused void *arg)
 	 */
 	static struct darwin_touch batch[64];
 
+	input_watch();
 	for (;;) {
 		ssize_t got = read(device, batch, sizeof(batch));
 		uint64_t read_at = mach_absolute_time();
@@ -2216,6 +2264,8 @@ input_thread(__unused void *arg)
 			if (count++ < 4) {
 				say("darwin: input: sample type %u finger %u at %u %u\n", t.type, t.finger, t.x, t.y);
 			}
+			input_count(t.type);
+			input_giving = micros(mach_absolute_time());
 			if (t.type > DARWIN_TOUCH_UP) {
 				if (buttons != NULL) {
 					send_button(buttons, &t);
@@ -2242,6 +2292,7 @@ input_thread(__unused void *arg)
 					    micros(t.time), micros(read_at), micros(mach_absolute_time()), k + 1, n, skipped_moves);
 				}
 			}
+			input_giving = 0;
 		}
 	}
 }
